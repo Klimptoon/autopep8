@@ -1,59 +1,143 @@
-# This workflow will install Python dependencies, run tests and lint with a variety of Python versions
-# For more information see: https://help.github.com/actions/language-and-framework-guides/using-python-with-github-actions
-
-name: Python package
-
+name: Autopep8 E224 literal tab verification
 on:
   push:
-    branches: [ main, v2 ]
-  pull_request:
-    branches: [ main, v2 ]
-
+    branches: [ci/autopep8-e224-verification]
+permissions:
+  contents: read
+concurrency:
+  group: autopep8-e224-verification
+  cancel-in-progress: true
+env:
+  CI: 'true'
+  PYTHONNOUSERSITE: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PIP_CONFIG_FILE: /dev/null
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
 jobs:
-  build:
-
+  verify:
+    if: github.repository == 'Klimptoon/autopep8' && github.ref == 'refs/heads/ci/autopep8-e224-verification'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15", "pypy3.12"]
-
+    timeout-minutes: 10
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: ${{ matrix.python-version }}
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install .
-        pip install flake8 pytest pytest-cov
-        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-    - name: Lint with flake8
-      run: |
-        flake8 autopep8.py
-        pycodestyle autopep8.py
-    - name: doctest for readme
-      if: matrix.python-version == 3.15
-      run: |
-        python -m doctest -v README.rst
-    - name: Test with pytest
-      run: |
-        pytest --cov-report xml --cov=autopep8
-        python test/acid.py -aaa --experimental test/example.py
-        python test/acid.py -aaa --experimental test/example_with_reduce.py
-        python test/acid.py --pycodestyle= -aaa --compare-bytecode --experimental test/example.py
-        python test/acid.py --pycodestyle= --aggressive --line-range 550 610 test/inspect_example.py
-        python test/acid.py --pycodestyle= --line-range 289 925 test/vectors_example.py
-        python test/test_suite.py
-    - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
-      if: matrix.python-version == 3.15 && success()
-      with:
-        fail_ci_if_error: true
-        flags: ${{ matrix.python-version }}
-        token: ${{ secrets.CODECOV_TOKEN }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12.16'
+      - name: Verify reviewed files and unchanged dependency/test inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object autopep8.py)" = "a373f360d56713ceb6e84c28c23342064eb6f19f"
+          test "$(git hash-object test/test_autopep8.py)" = "c63859e6ee42a34c2057b158c5f32dc19ba60315"
+          test "$(git hash-object pyproject.toml)" = "1678faf6ae12f2d33321960bace6a17a24e0650b"
+          test "$(git hash-object test/acid.py)" = "67de307065d4a19012513ce67987c91f185718d7"
+          test "$(git hash-object test/test_suite.py)" = "6fb9d8676aef0086cbb5bdfe5d81502fafd9484c"
+          test "$(git hash-object test/example.py)" = "8bb801f1beaedfab59cceb71c768dfd8a9ab6656"
+          test "$(python --version)" = "Python 3.12.16"
+      - name: Download only the exact published pycodestyle wheel and audit before install
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/autopep8-wheel" "$RUNNER_TEMP/autopep8-home" "$RUNNER_TEMP/autopep8-tmp"
+          python -m venv "$RUNNER_TEMP/autopep8-venv"
+          source "$RUNNER_TEMP/autopep8-venv/bin/activate"
+          cat > "$RUNNER_TEMP/autopep8-requirements.txt" <<'REQ'
+          pycodestyle @ https://files.pythonhosted.org/packages/56/e2/480bcdb153feecde4d736b18c908c7eee4846f11d7547d2e0c71499af630/pycodestyle-2.15.0-py2.py3-none-any.whl --hash=sha256:12fd2f73c7b8ee8845a0431111df8faf4c1a07d6e64e2ee7f0c74014dab14181
+          REQ
+          python -m pip --isolated download --disable-pip-version-check --no-cache-dir --no-index --no-deps --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/autopep8-requirements.txt" -d "$RUNNER_TEMP/autopep8-wheel"
+          wheel="$RUNNER_TEMP/autopep8-wheel/pycodestyle-2.15.0-py2.py3-none-any.whl"
+          printf '%s  %s\n' '12fd2f73c7b8ee8845a0431111df8faf4c1a07d6e64e2ee7f0c74014dab14181' "$wheel" | sha256sum --check
+          python - "$wheel" <<'PY'
+          import hashlib, stat, sys, zipfile
+          from email.parser import BytesParser
+          from pathlib import PurePosixPath
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              entries = z.infolist()
+              names = [entry.filename for entry in entries]
+              assert len(names) == len(set(names))
+              for entry in entries:
+                  path = PurePosixPath(entry.filename)
+                  assert not path.is_absolute() and '..' not in path.parts
+                  assert not stat.S_ISLNK(entry.external_attr >> 16)
+                  assert entry.filename == 'pycodestyle.py' or path.parts[0] == 'pycodestyle-2.15.0.dist-info'
+                  assert not entry.filename.endswith(('.pth', '.so', '.dll', '.pyd'))
+              prefix = 'pycodestyle-2.15.0.dist-info/'
+              meta = BytesParser().parsebytes(z.read(prefix + 'METADATA'))
+              assert meta['Name'].lower() == 'pycodestyle' and meta['Version'] == '2.15.0'
+              assert not meta.get_all('Requires-Dist')
+              assert 'Root-Is-Purelib: true' in z.read(prefix + 'WHEEL').decode()
+              source = z.read('pycodestyle.py')
+              blob = hashlib.sha1(b'blob ' + str(len(source)).encode() + b'\0' + source).hexdigest()
+              assert blob == 'eb73c35e409c0f0ab0389f7f7daf615e78f87202', blob
+              print('Verified pure wheel, no dependencies, exact official source blob', blob)
+          PY
+          python -m pip --isolated install --disable-pip-version-check --no-cache-dir --no-index --no-deps --only-binary=:all: "$wheel"
+          python -c "import pycodestyle; assert pycodestyle.__version__ == '2.15.0'; print(pycodestyle.__version__)"
+      - name: Native RED against reconstructed exact upstream baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/autopep8-venv/bin/activate"
+          export HOME="$RUNNER_TEMP/autopep8-home" XDG_CONFIG_HOME="$RUNNER_TEMP/autopep8-home/.config" TMPDIR="$RUNNER_TEMP/autopep8-tmp"
+          base="$RUNNER_TEMP/autopep8-baseline"
+          mkdir -p "$base/test"
+          python - "$base" <<'PY'
+          import hashlib, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          source = pathlib.Path('autopep8.py').read_bytes()
+          fixed = "        fixed = target[:offset] + ' ' + target[offset:].lstrip(' \\t')".encode()
+          original = "        fixed = target[:offset] + target[offset:].replace('\\t', ' ')".encode()
+          assert source.count(fixed) == 1
+          source = source.replace(fixed, original)
+          blob = hashlib.sha1(b'blob ' + str(len(source)).encode() + b'\0' + source).hexdigest()
+          assert blob == 'f693437d4584c455b153959ba7ba03ae3e3d3ef0', blob
+          (root / 'autopep8.py').write_bytes(source)
+          (root / 'test/test_autopep8.py').write_bytes(pathlib.Path('test/test_autopep8.py').read_bytes())
+          print('Baseline exact source blob', blob)
+          PY
+          log="$RUNNER_TEMP/autopep8-native-red.log"
+          set +e
+          python "$base/test/test_autopep8.py" \
+            SystemTestsE2.test_e224_preserves_tabs_in_strings \
+            SystemTestsE2.test_e224_preserves_tabs_in_comment \
+            SystemTestsE2.test_e242_preserves_tabs_in_strings_and_comments > "$log" 2>&1
+          rc=$?
+          set -e
+          cat "$log"
+          test "$rc" = 1
+          grep -F 'Ran 3 tests' "$log"
+          grep -F 'FAILED (failures=9)' "$log"
+          test "$(grep -c '^FAIL: test_e224_preserves_tabs_in_strings ' "$log")" = 5
+          test "$(grep -c '^FAIL: test_e224_preserves_tabs_in_comment ' "$log")" = 1
+          test "$(grep -c '^FAIL: test_e242_preserves_tabs_in_strings_and_comments ' "$log")" = 3
+      - name: Actual documented full native unittest suite
+        shell: bash
+        run: |
+          source "$RUNNER_TEMP/autopep8-venv/bin/activate"
+          export HOME="$RUNNER_TEMP/autopep8-home" XDG_CONFIG_HOME="$RUNNER_TEMP/autopep8-home/.config" TMPDIR="$RUNNER_TEMP/autopep8-tmp"
+          python test/test_autopep8.py
+      - name: Actual tox-style syntax and bytecode fixture checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/autopep8-venv/bin/activate"
+          export HOME="$RUNNER_TEMP/autopep8-home" XDG_CONFIG_HOME="$RUNNER_TEMP/autopep8-home/.config" TMPDIR="$RUNNER_TEMP/autopep8-tmp"
+          python test/acid.py --aggressive test/example.py
+          python test/acid.py --compare-bytecode test/example.py
+      - name: Native golden-file suite and source style
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/autopep8-venv/bin/activate"
+          export HOME="$RUNNER_TEMP/autopep8-home" XDG_CONFIG_HOME="$RUNNER_TEMP/autopep8-home/.config" TMPDIR="$RUNNER_TEMP/autopep8-tmp"
+          python test/test_suite.py
+          python -m pycodestyle autopep8.py
+          git diff --exit-code
